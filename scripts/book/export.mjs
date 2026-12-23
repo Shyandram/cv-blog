@@ -3,18 +3,11 @@ import { chapterPath } from '../../src/lib/chapter-paths.mjs';
 import fs from 'node:fs';
 import path from 'node:path';
 import { execFileSync } from 'node:child_process';
-import { createProcessor } from '@mdx-js/mdx';
 import { toMarkdown } from 'mdast-util-to-markdown';
 import { mathToMarkdown } from 'mdast-util-math';
 import { gfmToMarkdown } from 'mdast-util-gfm';
-import remarkMath from 'remark-math';
-import remarkGfm from 'remark-gfm';
-import remarkCjkFriendly from 'remark-cjk-friendly';
-import { parse as yaml } from 'yaml';
-import GithubSlugger from 'github-slugger';
 import { volumes, stem as volumeStem } from './volumes.mjs';
-import { curriculum } from '../../src/content/curriculum.ts';
-import { placesOf, displayTitle } from '../../src/lib/curriculum.ts';
+import { SITE, names, tracks, plain, loadEntries, parseEntry } from './source.mjs';
 
 const root = path.resolve(import.meta.dirname, '../..');
 const out = path.resolve(process.env.BOOK_OUTPUT || path.join(root, 'book-output'));
@@ -24,23 +17,11 @@ const fontDir = process.env.BOOK_FONTS;
 const pandocVersion = execFileSync(pandoc, ['--version'], { encoding: 'utf8' }).match(/pandoc(?:\.exe)? (\d+)\.(\d+)/);
 const noHighlight = pandocVersion && (Number(pandocVersion[1]) > 3 || (Number(pandocVersion[1]) === 3 && Number(pandocVersion[2]) >= 8)) ? ['--syntax-highlighting=none'] : ['--no-highlight'];
 const langs = process.argv.slice(2).length ? process.argv.slice(2) : ['en', 'zh-tw'];
-const tracks = ['foundations', 'image-processing', 'nlp', 'pattern-recognition', 'ml', 'deep-learning', 'optimization', 'information-theory'];
-const names = {
- en: ['Foundations', 'Image Processing', 'Natural Language Processing', 'Pattern Recognition', 'Machine Learning', 'Deep Learning for Computer Vision', 'Optimization', 'Information Theory'],
- 'zh-tw': ['基礎', '影像處理', '自然語言處理', '圖形識別', '機器學習', '電腦視覺深度學習', '最佳化', '資訊理論'],
-};
 const tex = s => String(s).replace(/[\\{}$&#%_~^]/g, c => ({'\\':'\\textbackslash{}','{':'\\{','}':'\\}','$':'\\$','&':'\\&','#':'\\#','%':'\\%','_':'\\_','~':'\\textasciitilde{}','^':'\\textasciicircum{}'}[c]));
 const text = value => ({ type: 'text', value });
 const para = children => ({ type: 'paragraph', children });
 const strong = value => ({ type: 'strong', children: [text(value)] });
-const SITE = 'https://blog.shyandram.dev';
 const absolute = href => href.startsWith('/') ? `${SITE}${href}` : href;
-// The course tree (src/content/curriculum.ts) orders the tutorials, nests sub-chapters under their main chapter and gives
-// the displayed numbers. The optional sections (Supplementary notes, Paper guides) are online only: they are left out of
-// the book, and main-text links to them point at their pages on the site.
-const places = placesOf(curriculum);
-const OPTIONAL = /^(supplementary notes|補充資料|paper guides|論文導讀)$/i;
-const plain = node => node.type === 'text' || node.type === 'inlineCode' ? node.value : (node.children ?? []).map(plain).join('');
 const label = (kind, slug) => `book-${kind}-${slug.replaceAll('/', '-')}`;
 fs.mkdirSync(path.join(out, 'assets/fonts'), { recursive: true });
 if (!fontDir) throw new Error('Set BOOK_FONTS to a directory containing the Noto CJK OTF files and licenses.');
@@ -55,24 +36,7 @@ const manifest = { date, sourceCommit: revision, books: {} };
 for (const lang of langs) {
  if (!names[lang]) throw new Error(`Unsupported language: ${lang}`);
  const zh = lang === 'zh-tw';
- const allEntries = [];
- for (const kind of ['tutorials', 'posts']) {
-  const dir = path.join(root, 'src/content', kind, lang);
-  for (const rel of fs.readdirSync(dir, { recursive: true }).filter(f => /\.(md|mdx)$/.test(f) && !path.basename(f).startsWith('_'))) {
-   const file = path.join(dir, rel), source = fs.readFileSync(file, 'utf8');
-   const fm = source.match(/^---\r?\n([\s\S]*?)\r?\n---\r?\n/);
-   if (!fm) throw new Error(`Missing frontmatter: ${file}`);
-   const data = yaml(fm[1]);
-   if (data.draft) continue;
-   const slug = rel.replace(/\.(md|mdx)$/, '');
-   const place = kind === 'tutorials' ? places.get(slug) : undefined;
-   if (kind === 'tutorials' && !place) throw new Error(`${slug} is not in src/content/curriculum.ts (run node scripts/curriculum.mjs)`);
-   if (place) data.title = displayTitle(data.title, place.number, lang);
-   allEntries.push({ file, rel, kind, slug, data, place, body: source.slice(fm[0].length) });
-  }
- }
- allEntries.sort((a, b) => (a.kind === b.kind ? 0 : a.kind === 'tutorials' ? -1 : 1) ||
-  (a.kind === 'tutorials' ? a.place.index - b.place.index : new Date(a.data.published) - new Date(b.data.published)) || a.slug.localeCompare(b.slug));
+ const allEntries = loadEntries(lang);
  for (const volume of volumes) {
   const entries = allEntries.filter(e => e.kind === 'posts' ? volume.posts : volume.tracks.includes(e.data.track));
   const stats = { tutorials: entries.filter(e => e.kind === 'tutorials').length, posts: entries.filter(e => e.kind === 'posts').length, figures: 0, comparisons: 0, interactiveLinks: 0, codeBlocks: 0, displayEquations: 0, chapters: [] };
@@ -84,13 +48,12 @@ for (const lang of langs) {
   let lastPart;
   const content = [];
   for (const entry of entries) {
-   const { file, data, kind, slug } = entry;
+   const { file, data, kind, slug, online } = entry;
    const current = kind === 'posts' ? 'posts' : data.track;
    if (current !== lastPart) {
     const title = current === 'posts' ? (zh ? '部落格文章' : 'Blog Essays') : names[lang][tracks.indexOf(current)];
     content.push(`\\part{${tex(title)}}`); lastPart = current;
    }
-   const online = chapterPath(`https://blog.shyandram.dev/${lang}/${kind === 'tutorials' ? 'learn' : 'blog'}/${slug}/`);
    // A main chapter is a book chapter; a sub-chapter (tree depth 2, 3, …) is a section (subsection, …) under it in the
    // contents and the PDF bookmarks, and its own headings move down by as many levels.
    const depth = entry.place?.depth ?? 1;
@@ -100,26 +63,7 @@ for (const lang of langs) {
    content.push(`${opening}\n\n${tex(data.description)}\n\n\\booksource{${zh ? '網站版本' : 'Online edition'}}{${online}}\n\n`);
    // The book checkpoint may be local; notebook links use the public branch, as on the website.
    if (data.notebook) content.push(`\\booksource{${zh ? '筆記本' : 'Notebook'}}{https://github.com/Shyandram/cv-blog/blob/main/${data.notebook}}\n\n`);
-   const parser = createProcessor({ format: file.endsWith('.mdx') ? 'mdx' : 'md', remarkPlugins: [remarkMath, remarkGfm, remarkCjkFriendly] });
-   const ast = parser.parse(entry.body), imports = new Map();
-   // Leave out the optional sections; remember which page on the site holds each of their ids (an item is a ### and
-   // everything under it; the ids follow the site's heading slugs).
-   const onlineOnly = new Map();
-   {
-    const slugger = new GithubSlugger();
-    let zone = null, item = null;
-    const kept = [];
-    for (const node of ast.children) {
-     if (node.type === 'heading') {
-      const text = plain(node).trim(), id = slugger.slug(text);
-      if (node.depth === 2) { const m = text.match(OPTIONAL); zone = m ? (/^(paper guides|論文導讀)$/i.test(text) ? 'papers' : 'notes') : null; item = null; if (zone) { onlineOnly.set(id, { title: text, url: `${online}${zone}/` }); continue; } }
-      else if (zone && node.depth === 3) item = { title: text, url: `${online}${zone}/${id}/` };
-      if (zone && item) onlineOnly.set(id, node.depth === 3 ? item : { title: text, url: `${item.url}#${id}` });
-     }
-     if (!zone) kept.push(node);
-    }
-    ast.children = kept;
-   }
+   const { ast, imports, onlineOnly } = parseEntry(entry);
    // A main-text pointer line to an optional item ("*Optional: [X](#x) (in the Supplementary notes). …*") becomes
    // "Online only: X — <URL of its page>"; any other link to such an item keeps its text and shows the URL.
    const isPointer = p => p.type === 'paragraph' && p.children.length === 1 && p.children[0].type === 'emphasis' && /^\s*(Optional:|選讀：)/.test(plain(p.children[0]));
@@ -140,9 +84,6 @@ for (const lang of langs) {
     });
    };
    fixLinks(ast);
-   for (const node of ast.children.filter(n => n.type === 'mdxjsEsm')) {
-    for (const match of node.value.matchAll(/import\s+(\w+)\s+from\s+['"]([^'"]+)['"]/g)) imports.set(match[1], path.resolve(path.dirname(file), match[2]));
-   }
    function asset(attr) {
     const source = typeof attr === 'string' ? path.resolve(path.dirname(file), attr) : imports.get(attr?.value);
     if (!source || !source.startsWith(path.join(root, 'src/assets/') )) throw new Error(`Unresolved image in ${file}: ${JSON.stringify(attr)}`);
@@ -170,6 +111,9 @@ for (const lang of langs) {
       stats.comparisons++;
       return [...figure(attrs.before, attrs.beforeLabel), ...figure(attrs.after, attrs.afterLabel), para([text(attrs.alt || '')])];
      }
+     // A margin note is a short definition: print it in parentheses, in the sentence.
+     if (node.name === 'MarginNote') return [text(' ('), ...children, text(')')];
+     if (node.name === 'LabFigure') return [...children, para([{ type: 'emphasis', children: [text(attrs.caption || '')] }])];
      if (node.name === 'KernelPlayground' || node.name === 'ImageCompare' || node.name === 'Lab') {
       stats.interactiveLinks++;
       return [{ type: 'blockquote', children: [para([strong(zh ? '互動示範（網站版）' : 'Interactive demonstration (online)'), text(zh ? '：請開啟本篇教學的網站版本，操作此示範。' : ': open the online edition of this tutorial to use this demonstration.'), { type: 'link', url: online, children: [text(zh ? '開啟示範' : 'Open demonstration')] }])] }];

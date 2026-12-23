@@ -128,6 +128,11 @@ After deployment, verify that `curl -I http://blog.shyandram.dev/en/` redirects 
 `curl -I https://blog.shyandram.dev/en/` includes the security headers. Run `npm audit` after
 dependency updates. Keep credentials in ignored `.env.*` or `.dev.vars*` files, never in `public/`.
 
+## Offline editions
+
+Every build also generates EPUB e-books, one per course and language ([`scripts/ebook`](scripts/ebook/README.md)). The PDF volumes are
+built by hand ([`scripts/book`](scripts/book/README.md)). Both are listed on the download page.
+
 ## Writing a tutorial
 
 Create the same slug under both languages (the English one is required; a missing translation falls back to English with a notice):

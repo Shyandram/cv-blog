@@ -1,5 +1,7 @@
 # LaTeX book export
 
+This is the PDF edition. The EPUB e-books are a separate, automatic edition: see [`scripts/ebook/README.md`](../ebook/README.md). Both read the content through `source.mjs`.
+
 The book is published as four volumes per language (`scripts/book/volumes.mjs` lists which tracks go in each; the blog essays ride with volume 4), so each PDF stays small enough to download comfortably and to fit the 25 MiB Cloudflare limit. Links to tutorials in the same volume stay inside the PDF; links to tutorials in other volumes open the website.
 
 This exporter reads the published English and Traditional Chinese tutorials and blog posts directly from the content source. It does not execute MDX. The website's text is preserved; interactive widgets become links, image comparisons become static image pairs, and exercise hints are expanded.
