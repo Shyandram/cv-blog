@@ -6,8 +6,9 @@ import { chapterPath } from '../../src/lib/chapter-paths.mjs';
 // Usage: node scripts/rag/build.mjs [--out .rag] [--max-words 700]
 // Output: <out>/chunks.jsonl (one JSON object per line, schema in docs/rag.md) and <out>/manifest.json.
 // Anchors come from docs/content-index.json (run `npm run index` first if headings changed); no network, no dependencies.
-import { readFileSync, writeFileSync, existsSync, mkdirSync, readdirSync } from 'node:fs';
+import { readFileSync, writeFileSync, existsSync, mkdirSync, readdirSync, renameSync } from 'node:fs';
 import { join, relative } from 'node:path';
+import { fingerprint } from './sources.mjs';
 
 const root = new URL('../..', import.meta.url).pathname;
 const arg = (name, dflt) => { const i = process.argv.indexOf(name); return i > 0 ? process.argv[i + 1] : dflt; };
@@ -20,7 +21,20 @@ const bySlug = Object.fromEntries(index.tutorials.map((t) => [t.slug, t]));
 
 // Approximate size: words for Latin text, characters for CJK.
 const size = (s) => (s.match(/[A-Za-z0-9_]+/g)?.length ?? 0) + (s.match(/[㐀-鿿]/g)?.length ?? 0) / 1.6;
-const plain = (s) => s.replace(/\*\*|__|`/g, '').replace(/\[([^\]]*)\]\([^)]*\)/g, '$1').replace(/\s+/g, ' ').trim();
+// Pieces a long section may be cut into: paragraphs, but never inside a code block; a reference list is cut between entries.
+function paragraphs(text, zone) {
+  const out = [];
+  let cur = [], fence = false;
+  const push = () => { if (cur.length) out.push(cur.join('\n')); cur = []; };
+  for (const line of text.split('\n')) {
+    if (!fence && (!line.trim() || (zone === 'references' && /^\d+\. /.test(line)))) push();
+    if (/^\s*(```|~~~)/.test(line)) fence = !fence;
+    if (fence || line.trim()) cur.push(line);
+  }
+  push();
+  return out;
+}
+const plain = (s) => s.replace(/\\([*_])/g, '$1').replace(/\*\*|__|`/g, '').replace(/\[([^\]]*)\]\([^)]*\)/g, '$1').replace(/\s+/g, ' ').trim();
 
 function frontmatter(src) {
   const m = src.match(/^---\n([\s\S]*?)\n---\n/);
@@ -30,7 +44,11 @@ function frontmatter(src) {
 }
 
 // Clean an MDX block for retrieval: drop imports and JSX tags but keep their text (captions, alt text, callout bodies).
+// Code blocks are left as they are: a Python listing has import lines too.
 function clean(text) {
+  return text.split(/(^[ \t]*```[\s\S]*?^[ \t]*```[^\n]*$)/m).map((part, i) => (i % 2 ? part : cleanProse(part))).join('').trim();
+}
+function cleanProse(text) {
   return text
     .replace(/^import\s.+$/gm, '')
     .replace(/\{\/\*[\s\S]*?\*\/\}/g, '')
@@ -38,15 +56,14 @@ function clean(text) {
     .replace(/<Figure[^>]*?caption="([^"]*)"[^>]*?alt="([^"]*)"[^>]*\/>/g, '[Figure: $1 — $2]')
     .replace(/<\/?[A-Z][A-Za-z]*[^>]*>/g, '')
     .replace(/<\/?(details|summary)>/g, '')
-    .replace(/\n{3,}/g, '\n\n')
-    .trim();
+    .replace(/\n{3,}/g, '\n\n');
 }
 
-function anchorFor(t, lang, heading) {
-  if (!t) return null;
+// `nth`: which heading with this text, because a chapter can have several called "Worked example".
+function sectionFor(t, lang, heading, nth) {
+  if (!t || !heading) return null;
   const want = plain(heading);
-  const s = t.sections.find((x) => plain(lang === 'en' ? x.text : x.textZh ?? '') === want);
-  return s ? (lang === 'en' ? s.url : s.urlZh) : null;
+  return t.sections.filter((x) => plain(lang === 'en' ? x.text : x.textZh ?? '') === want)[nth - 1] ?? null;
 }
 
 function chunkFile(file, meta) {
@@ -55,7 +72,7 @@ function chunkFile(file, meta) {
   const lines = body.split('\n');
   const chunks = [];
   let h2 = '', h3 = '', zone = 'main', start = 0, buf = [], inFence = false;
-  const pageUrl = meta.url;
+  const pageUrl = meta.url, seen = new Map();
   // Tutorials: the displayed title from the course tree (number + title text); posts: their own title.
   const title = meta.tutorial ? (meta.lang === 'en' ? meta.tutorial.title : meta.tutorial.titleZh || meta.tutorial.title) : fm.title ?? '';
   const flush = (end) => {
@@ -65,16 +82,19 @@ function chunkFile(file, meta) {
       const pieces = [];
       // Split long sections at paragraph boundaries.
       let cur = [], curSize = 0;
-      for (const para of text.split(/\n\s*\n/)) {
+      for (const para of paragraphs(text, zone)) {
         const s = size(para);
-        if (curSize + s > MAX_WORDS && cur.length) { pieces.push(cur.join('\n\n')); cur = []; curSize = 0; }
+        if (curSize + s > MAX_WORDS && cur.length) { pieces.push(cur.join(zone === 'references' ? '\n' : '\n\n')); cur = []; curSize = 0; }
         cur.push(para); curSize += s;
       }
-      if (cur.length) pieces.push(cur.join('\n\n'));
-      const url = (heading && anchorFor(meta.tutorial, meta.lang, heading)) || (zone === 'notes' ? pageUrl + 'notes/' : zone === 'papers' ? pageUrl + 'papers/' : pageUrl);
+      if (cur.length) pieces.push(cur.join(zone === 'references' ? '\n' : '\n\n'));
+      const place = sectionFor(meta.tutorial, meta.lang, heading, seen.get(plain(heading)));
+      const url = (place && (meta.lang === 'en' ? place.url : place.urlZh)) || (zone === 'notes' ? pageUrl + 'notes/' : zone === 'papers' ? pageUrl + 'papers/' : pageUrl);
       pieces.forEach((p, k) => chunks.push({
         id: `${meta.id}#${chunks.length}`, kind: meta.kind, lang: meta.lang, track: meta.track ?? null, slug: meta.slug ?? null,
         title, parent: meta.tutorial?.parent ?? null, section: [h2, h3].filter(Boolean).map(plain), zone, url,
+        // The same section in the two languages has the same key and points at its twin.
+        key: place?.url ?? `${meta.kind === 'post' ? `blog/${meta.postSlug}` : meta.slug}|${zone}|${heading && meta.lang === 'zh-tw' ? `zh:${heading}` : heading}`, twin: (place && (meta.lang === 'en' ? place.urlZh : place.url)) ?? null,
         file: relative(root, file), lines: [start + offset + 1, end + offset], part: pieces.length > 1 ? `${k + 1}/${pieces.length}` : null,
         text: p,
       }));
@@ -87,6 +107,7 @@ function chunkFile(file, meta) {
     if (m) {
       flush(i);
       const text = m[2].trim();
+      seen.set(plain(text), (seen.get(plain(text)) ?? 0) + 1);
       if (m[1] === '##') { h2 = text; h3 = ''; zone = ZONE[plain(text).toLowerCase()] ?? (zone === 'references' ? 'references' : 'main'); }
       else h3 = text;
       start = i;
@@ -99,7 +120,7 @@ function chunkFile(file, meta) {
     const t = meta.tutorial;
     chunks.unshift({
       id: `${meta.id}#summary`, kind: 'summary', lang: meta.lang, track: t.track, slug: t.slug, title, parent: t.parent ?? null, section: [], zone: 'main',
-      url: pageUrl, file: relative(root, file), lines: [1, offset], part: null,
+      url: pageUrl, key: `${t.slug}|summary`, twin: null, file: relative(root, file), lines: [1, offset], part: null,
       text: `${title}. ${fm.description ?? ''} Prerequisites: ${t.prereqs.join(', ') || 'none'}. Sections: ${t.sections.filter((s) => s.depth === 2 && s.zone === 'main').map((s) => (meta.lang === 'en' ? s.text : s.textZh ?? s.text)).join('; ')}.`,
     });
   }
@@ -119,17 +140,24 @@ for (const lang of ['en', 'zh-tw']) {
   if (!existsSync(dir)) continue;
   for (const f of readdirSync(dir).filter((x) => /\.mdx?$/.test(x) && !x.startsWith('_')).sort()) {
     const slug = f.replace(/\.mdx?$/, '');
-    all.push(...chunkFile(join(dir, f), { id: `${lang}/blog/${slug}`, kind: 'post', lang, url: `/${lang}/blog/${slug}/` }));
+    all.push(...chunkFile(join(dir, f), { id: `${lang}/blog/${slug}`, kind: 'post', lang, postSlug: slug, url: `/${lang}/blog/${slug}/` }));
   }
 }
 
+// A section can be empty in one language (a heading directly followed by a sub-heading): then it has no twin to read.
+const urls = new Set(all.map((c) => c.url));
+for (const c of all) if (c.twin && !urls.has(c.twin)) c.twin = null;
+
 mkdirSync(OUT, { recursive: true });
-writeFileSync(join(OUT, 'chunks.jsonl'), all.map((c) => JSON.stringify(c)).join('\n') + '\n');
+// Replaced in one step, because an agent's server and the command line may read or rebuild the corpus at the same time.
+const write = (name, text) => { const temporary = join(OUT, `${name}.${process.pid}`); writeFileSync(temporary, text); renameSync(temporary, join(OUT, name)); };
+write('chunks.jsonl', all.map((c) => JSON.stringify(c)).join('\n') + '\n');
 const manifest = {
   generatedBy: 'scripts/rag/build.mjs', schema: 'docs/rag.md', chunks: all.length, maxWords: MAX_WORDS,
   byLang: Object.fromEntries(['en', 'zh-tw'].map((l) => [l, all.filter((c) => c.lang === l).length])),
   byZone: Object.fromEntries(['main', 'notes', 'papers', 'references'].map((z) => [z, all.filter((c) => c.zone === z).length])),
   tutorials: index.tutorials.length,
+  sources: fingerprint(), // search.mjs and mcp.mjs rebuild the corpus when this no longer matches
 };
-writeFileSync(join(OUT, 'manifest.json'), JSON.stringify(manifest, null, 1) + '\n');
+write('manifest.json', JSON.stringify(manifest, null, 1) + '\n');
 console.log(`Wrote ${all.length} chunks to ${relative(root, OUT)}/chunks.jsonl`);

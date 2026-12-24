@@ -14,6 +14,7 @@ Supplementary notes, Paper guides, figures, figure script and playground experim
 adding, renaming or re-heading a tutorial, and commit the result with your change (CI fails if it is stale).
 For free-text questions ("where do we explain X?"), use the local retrieval interface: `npm run rag -- "query"` returns
 ranked sections with file, line range and site anchor (English and Chinese queries; see [`docs/rag.md`](docs/rag.md)).
+The same search is an MCP server for agents (`.mcp.json`, server `course`): `search_course`, `read_section`, `find_references`, `list_chapters`.
 
 These rules exist because several tools (Claude Code, Codex, subagents) edit this repo, sometimes at
 the same time. Follow them exactly.
