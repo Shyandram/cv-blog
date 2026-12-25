@@ -14,12 +14,15 @@ with sync_playwright() as p:
    assert page.locator('.volumes > li').count()==8
    assert page.locator('.book .meta code').all_text_contents()==[expected,expected]
    assert not page.evaluate('document.documentElement.scrollWidth>innerWidth')
-   assert 'online' in page.locator('.prose').inner_text().lower() if lang=='en' else '不收進 PDF' in page.locator('.prose').inner_text()
+   assert 'online' in page.locator('.prose').last.inner_text().lower() if lang=='en' else '不收進 PDF' in page.locator('.prose').last.inner_text()
+   books=json.loads((R/'src/data/ebooks.json').read_text())['editions']
+   assert page.locator('.shelf a[download]').count()==len(books[lang])==9
+   assert page.locator('.other a[download]').count()==9
    for a in page.locator('a[download]').all():
     path=a.get_attribute('href');built=R/'dist'/path.lstrip('/');source=R/'public'/path.lstrip('/')
     assert built.exists() and hashlib.sha256(built.read_bytes()).digest()==hashlib.sha256(source.read_bytes()).digest()
    assert not errors,errors
    page.screenshot(path=str(R/'artifacts'/f'{lang}-{width}-final-downloads.png'))
-   results.append({'lang':lang,'width':width,'pdfs':8,'sourceCommit':expected});page.close()
+   results.append({'lang':lang,'width':width,'pdfs':8,'ebooks':18,'sourceCommit':expected});page.close()
  b.close()
 (R/'docs/worklog/paper-guide-download-validation.json').write_text(json.dumps(results,indent=2)+'\n');print('Four download layouts, eight PDF copies and source metadata passed.')

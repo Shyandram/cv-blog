@@ -11,9 +11,22 @@ import rehypeCitations from './src/lib/rehypeCitations.mjs';
 import rehypeSupplementZones from './src/lib/rehypeSupplementZones.mjs';
 import rehypePaperHeadingIds from './src/lib/rehypePaperHeadingIds.mjs';
 import rehypeCodeFolding from './src/lib/rehypeCodeFolding.mjs';
+import { execFileSync } from 'node:child_process';
 import { fileURLToPath } from 'node:url';
 import { preserveRedirectFragments } from './scripts/preserve-redirect-fragments.mjs';
 import { indexSearch } from './scripts/index-search.mjs';
+
+// Build the EPUB e-books before the pages, so the download page can list them and they are copied with public/. A separate
+// process, because the builder reads TypeScript modules (node --experimental-strip-types) and holds a book in memory.
+/** @returns {import('astro').AstroIntegration} */
+const ebooks = () => ({
+  name: 'ebooks',
+  hooks: {
+    'astro:build:start': () => {
+      execFileSync(process.execPath, ['--experimental-strip-types', '--disable-warning=ExperimentalWarning', fileURLToPath(new URL('./scripts/ebook/build.mjs', import.meta.url))], { stdio: 'inherit' });
+    },
+  },
+});
 
 // Build the Pagefind search index as part of `astro build`, so search works no matter
 // which build command the host runs (`astro build`, `npm run build`, …).
@@ -101,7 +114,7 @@ export default defineConfig({
     '/zh-tw/blog/object-tracking-intro/': '/zh-tw/learn/deep-learning/dl-06-object-tracking/',
   },
   // Serialize static KaTeX/Shiki HTML instead of loading millions of MDX VNodes during prerendering.
-  integrations: [mdx({ optimize: true }), pagefindIndex(), sitemap({ i18n: { defaultLocale: 'en', locales: { en: 'en', 'zh-tw': 'zh-TW' } } })],
+  integrations: [mdx({ optimize: true }), ebooks(), pagefindIndex(), sitemap({ i18n: { defaultLocale: 'en', locales: { en: 'en', 'zh-tw': 'zh-TW' } } })],
   i18n: {
     locales: ['en', 'zh-tw'],
     defaultLocale: 'en',
